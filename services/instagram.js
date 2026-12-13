@@ -4,11 +4,37 @@ const { getProvider } = require("./provider");
 const RAPIDAPI_URL =
   "https://instagram-downloader-download-instagram-stories-videos4.p.rapidapi.com/convert";
 
+const INSTAGRAM_HOSTS = new Set([
+  "instagram.com",
+  "www.instagram.com",
+  "m.instagram.com",
+  "instagr.am",
+  "www.instagr.am",
+]);
+
 const detectInstagram = (url) => {
-  return (
-    url.includes("instagram.com") ||
-    url.includes("instagr.am")
-  );
+  if (typeof url !== "string") {
+    return false;
+  }
+
+  try {
+    const parsed = new URL(url);
+    const pathSegments = parsed.pathname.split("/").filter(Boolean);
+    const mediaType = pathSegments[0]?.toLowerCase();
+
+    return (
+      parsed.protocol === "https:" &&
+      (!parsed.port || parsed.port === "443") &&
+      !parsed.username &&
+      !parsed.password &&
+      INSTAGRAM_HOSTS.has(parsed.hostname.toLowerCase()) &&
+      ["reel", "p", "tv"].includes(mediaType) &&
+      pathSegments.length === 2 &&
+      Boolean(pathSegments[1])
+    );
+  } catch {
+    return false;
+  }
 };
 
 const cleanInstagramUrl = (url) => {
