@@ -39,6 +39,7 @@ app.use(
 );
 
 app.use(express.json({ limit: "20kb" }));
+require("./routes/accountDeletion").install(app, verifyFirebaseToken);
 app.use("/public", express.static("public"));
 
 app.use(
