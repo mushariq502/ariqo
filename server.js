@@ -6,6 +6,7 @@ const verifyFirebaseToken = require("./middleware/auth");
 const verifyPremiumUser = require("./middleware/premium");
 
 const app = express();
+app.set("trust proxy", 1);
 app.disable("x-powered-by");
 
 const globalLimiter = rateLimit({
