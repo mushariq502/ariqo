@@ -49,7 +49,7 @@ function deletionService({ auth, db, eraseCustomer, signingKey, verifiedFrom, no
   async function current(uid, created) {
     try {
       const user = await auth.getUser(uid);
-      if (Date.parse(user.metadata.creationTime) !== created) throw new Error("UID reused");
+      if (user.uid !== uid || Date.parse(user.metadata.creationTime) !== created) throw new Error("UID reused");
       return user;
     } catch (error) {
       if (error.code === "auth/user-not-found") return null;
@@ -57,9 +57,20 @@ function deletionService({ auth, db, eraseCustomer, signingKey, verifiedFrom, no
     }
   }
 
+  function matchesOwner(owner, job) {
+    return owner && owner.emailVerified && owner.email && owner.email === job.notifyEmail;
+  }
+
+  async function requireDisabledOwner(uid, job) {
+    const owner = await current(uid, job.created);
+    if (!matchesOwner(owner, job) || !owner.disabled) throw new Error("Account changed");
+    return owner;
+  }
+
   async function step(uid, job) {
     const user = await current(uid, job.created);
     if (job.phase === "firebase") {
+      if (user && !matchesOwner(user, job)) throw new Error("Account changed");
       if (user && !user.disabled) await auth.updateUser(uid, { disabled: true });
       // The job marker blocks client writes in the companion Firestore rules.
       // Old rules did not bind the submitted UID to the writer. Use server
@@ -72,10 +83,26 @@ function deletionService({ auth, db, eraseCustomer, signingKey, verifiedFrom, no
         if (cursor) query = query.startAfter(cursor);
         const entries = await query.limit(200).get();
         if (entries.empty) {
-          await db.collection("users").doc(uid).delete();
-          if (await current(uid, job.created)) {
+          const profile = db.collection("users").doc(uid);
+          const snapshot = await profile.get();
+          if (snapshot.exists) {
+            const data = snapshot.data();
+            const createdAt = snapshot.createTime?.toMillis();
+            if (!user || data.uid !== uid || !snapshot.updateTime ||
+                !Number.isFinite(createdAt) || createdAt < job.created) {
+              throw new Error("Profile ownership uncertain");
+            }
+            // Auth and Firestore cannot commit atomically. Never reassign UIDs.
+            const owner = await requireDisabledOwner(uid, job);
+            if (data.email !== owner.email) throw new Error("Profile owner changed");
+            await profile.delete({ lastUpdateTime: snapshot.updateTime });
+          }
+          if (user) {
+            await requireDisabledOwner(uid, job);
             try { await auth.deleteUser(uid); }
             catch (error) { if (error.code !== "auth/user-not-found") throw error; }
+          } else if (await current(uid, job.created)) {
+            throw new Error("Unexpected account");
           }
           return { phase: "provider", legacy, cursor: null, due: now() + 60000, removed: now() };
         }
@@ -85,14 +112,18 @@ function deletionService({ auth, db, eraseCustomer, signingKey, verifiedFrom, no
           if (entry.data().uid !== uid) throw new Error("Ownership mismatch");
           cursor = entry.id;
           const createdAt = entry.createTime?.toMillis();
-          if (!Number.isFinite(createdAt) || createdAt < job.cutoff) {
+          // A matching UID alone cannot attribute feedback from an earlier account.
+          if (!Number.isFinite(createdAt) || createdAt < job.cutoff || createdAt < job.created) {
             legacy = true;
             continue;
           }
           count++;
           batch.delete(entry.ref, { lastUpdateTime: entry.updateTime });
         }
-        if (count) await batch.commit();
+        if (count) {
+          await requireDisabledOwner(uid, job);
+          await batch.commit();
+        }
       }
       return { due: now(), legacy, cursor };
     }
